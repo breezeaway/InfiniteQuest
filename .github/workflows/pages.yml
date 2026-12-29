@@ -1,0 +1,72 @@
+name: Deploy InfiniteQuest to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: infinitequest-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Build the development source when present
+        if: hashFiles('src/InfiniteQuest.html') != ''
+        run: node tools/build.cjs
+      - name: Prepare and validate the standalone game
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const { Script } = require('node:vm');
+          const source = 'src/InfiniteQuest.html';
+          let html;
+          if (fs.existsSync(source)) {
+            const { identify } = require('./tools/build.cjs');
+            const version = identify(fs.readFileSync(source));
+            html = fs.readFileSync('iq_preview_' + version + '_nanogpt_test.html', 'utf8');
+            // Keep existing players' production saves across preview upgrades.
+            html = html.replace('infiniteQuestNanoGpt' + version + 'TestState.v1', 'infiniteQuestOpenRouterState.v1')
+                       .replace('InfiniteQuestNanoGpt' + version + 'TestMediaDB', 'InfiniteQuestMediaDB');
+          } else {
+            html = fs.readFileSync('index.html', 'utf8');
+          }
+          const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
+          if (!scripts.length || !html.includes('bootApp().catch') ||
+              !html.includes('infiniteQuestOpenRouterState.v1') || !html.includes('InfiniteQuestMediaDB')) {
+            throw Error('Incomplete game or unexpected production storage identifiers');
+          }
+          for (const [, script] of scripts) new Script(script, { filename: 'index.html' });
+          fs.mkdirSync('_site');
+          fs.writeFileSync('_site/index.html', html);
+          NODE
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
